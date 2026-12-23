@@ -10,6 +10,7 @@ from frappe.model.base_document import get_controller
 from frappe.tests.utils import FrappeTestCase
 
 from press.access import ownership
+from press.agent import Agent
 from press.api.client import (
 	ALLOWED_DOCTYPES,
 	check_document_access,
@@ -709,6 +710,33 @@ class TestRunDocMethod(FrappeTestCase):
 		self.addCleanup(delattr, frappe.local, "request")
 		with self.assertRaisesRegex(frappe.ValidationError, "This site has no failed update"):
 			run_doc_method(**repeat_call)
+
+	@patch.object(AgentJob, "enqueue_http_request", new=Mock())
+	@patch.object(Agent, "refresh_database_schema_size")
+	def test_polling_a_failed_database_usage_refresh_does_not_start_another_job(self, start_refresh):
+		site = create_test_site(team=self.team.name)
+		frappe.db.set_value("Database Server", site.database_server_name, "enable_schema_size_parser", 1)
+		job = create_test_agent_job(
+			job_type="Refresh Database Usage",
+			server=site.database_server_name,
+			server_type="Database Server",
+			status="Pending",
+		)
+		job.db_set("site", site.name)
+
+		sign_in_as(self.team)
+		frappe.local.request = frappe._dict(method="POST", headers={})
+		self.addCleanup(delattr, frappe.local, "request")
+		request = {"dt": "Site", "dn": site.name, "method": "refresh_database_usage"}
+
+		run_doc_method(**request)
+		self.assertFalse(frappe.response.message["synced"])
+		frappe.db.set_value("Agent Job", job.name, "status", "Failure")
+
+		run_doc_method(**request, args={"job_name": job.name})
+		self.assertTrue(frappe.response.message["failed"])
+		self.assertFalse(frappe.response.message["synced"])
+		start_refresh.assert_not_called()
 
 
 @patch("frappe.sendmail", new=Mock())

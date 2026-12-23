@@ -627,14 +627,20 @@ export default {
 		refreshDatabaseUsage() {
 			return {
 				url: 'press.api.client.run_doc_method',
-				makeParams() {
+				makeParams({ jobName } = {}) {
 					return {
 						dt: 'Site',
 						dn: this.site,
 						method: 'refresh_database_usage',
+						args: jobName ? { job_name: jobName } : undefined,
 					};
 				},
 				onSuccess: (e) => {
+					if (e?.message?.failed) {
+						this.refreshingDatabaseUsage = false;
+						toast.error('Could not refresh database usage. Please try again.');
+						return;
+					}
 					let isSynced = e?.message?.synced ?? true;
 					let refreshAfterSeconds = e?.message?.refresh_after_seconds ?? 0;
 					let refreshAfterMinutes = Math.ceil(refreshAfterSeconds / 60);
@@ -649,7 +655,9 @@ export default {
 						});
 					} else {
 						setTimeout(() => {
-							this.$resources.refreshDatabaseUsage.reload();
+							this.$resources.refreshDatabaseUsage.reload({
+								jobName: e.message.job_name,
+							});
 						}, 3000);
 					}
 				},
@@ -1006,7 +1014,7 @@ export default {
 		},
 		refreshDatabaseUsage() {
 			this.refreshingDatabaseUsage = true;
-			this.$resources.refreshDatabaseUsage.submit();
+			this.$resources.refreshDatabaseUsage.submit({});
 		},
 		autoRefreshDatabaseLocksInBackground() {
 			setInterval(() => {

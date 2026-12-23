@@ -4646,35 +4646,37 @@ class Site(Document, TagHelpers):
 
 	@dashboard_whitelist()
 	@site_action(["Active"])
-	def refresh_database_usage(self):
-		# Check if schema parser enabled on db server
-		if not frappe.db.get_value("Database Server", self.database_server_name, "enable_schema_size_parser"):
-			self.sync_info(database_only=True)
-			return {
-				"synced": True,
-			}
+	def refresh_database_usage(self, job_name: str | None = None):
+		job_filters = {"site": self.name, "job_type": "Refresh Database Usage"}
+		failed_statuses = ("Failure", "Delivery Failure", "Cancelled")
+		if job_name is None:
+			if not frappe.db.get_value(
+				"Database Server", self.database_server_name, "enable_schema_size_parser"
+			):
+				self.sync_info(database_only=True)
+				return {"synced": True}
 
-		# Find "Refresh Database Usage" job in last 30 minutes
-		database_usage_refresh_job = frappe.db.exists(
-			"Agent Job",
-			{
-				"site": self.name,
-				"job_type": "Refresh Database Usage",
-				"status": ("not in", ("Failure", "Delivery Failure")),
-				"creation": (">", frappe.utils.add_to_date(None, minutes=-15)),
-			},
-		)
-		if not database_usage_refresh_job:
-			# If not found, create a new job to refresh database usage
-			agent = self.database_server_agent
-			job = agent.refresh_database_schema_size(self)
-			database_usage_refresh_job = job.name
+			job_name = frappe.db.exists(
+				"Agent Job",
+				{
+					**job_filters,
+					"status": ("not in", failed_statuses),
+					"creation": (">", frappe.utils.add_to_date(None, minutes=-15)),
+				},
+			)
+			if not job_name:
+				job_name = self.database_server_agent.refresh_database_schema_size(self).name
 
 		job = frappe.db.get_value(
-			"Agent Job", database_usage_refresh_job, ["status", "creation"], as_dict=True
+			"Agent Job", {**job_filters, "name": job_name}, ["status", "creation"], as_dict=True
 		)
+		if not job:
+			return {"synced": False, "failed": True}
+
 		return {
+			"job_name": job_name,
 			"synced": job.status == "Success",
+			"failed": job.status in failed_statuses,
 			"refresh_after_seconds": (
 				frappe.utils.add_to_date(job.creation, minutes=15) - frappe.utils.now_datetime()
 			).total_seconds(),
